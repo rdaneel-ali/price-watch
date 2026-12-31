@@ -253,3 +253,37 @@ def test_config_values() -> None:
     assert LIMITS.max_response_bytes == 2 * 1024 * 1024
     assert LIMITS.max_output_tokens == 4_000
     assert LIMITS.freshness_hours == 48
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://name:pass@shop.example.com/p",
+        "https://name@shop.example.com/p",
+        "https://shop.example.com/\x1b[2J",
+        "https://shop.example.com/a\nb",
+    ],
+)
+def test_source_url_refuses_a_login_or_control_characters(url: str) -> None:
+    with pytest.raises(ValidationError, match="login or control characters"):
+        Source(source_id="s1", name="Shop", url=url)
+
+
+def test_source_url_keeps_its_query_and_an_at_sign_in_the_path() -> None:
+    url = "https://shop.example.com/@mini?q=mac@home"
+    assert Source(source_id="s1", name="Shop", url=url).url == url
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("https://name:secret@shop.example.com/p", "must not contain a login"),
+        # urlsplit's own error would show the login for these two
+        ("https://name:secret\uff03@shop.example.com/p", "must be a valid https:// URL"),
+        ("https://name:secret@[shop.example.com/p", "must be a valid https:// URL"),
+    ],
+)
+def test_a_refused_source_url_is_not_shown_in_the_error(url: str, reason: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        Source(source_id="s1", name="Shop", url=url)
+    assert reason in str(caught.value) and "secret" not in str(caught.value)

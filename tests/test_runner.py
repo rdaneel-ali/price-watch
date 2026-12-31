@@ -55,6 +55,8 @@ class FakeWorld:
             answer = self.answers[min(len(self.ai_bodies), len(self.answers)) - 1]
             if isinstance(answer, int):
                 return httpx.Response(answer)
+            if isinstance(answer, dict):  # a whole response body
+                return httpx.Response(200, json=answer)
             usage: dict[str, object] = {"prompt_tokens": 100, "completion_tokens": 50}
             if self.cost is not None:
                 usage["cost"] = self.cost
@@ -103,6 +105,7 @@ def test_request_is_pinned_no_fallback_capped_and_page_is_data(tmp_path: Path) -
         "require_parameters": True,
         "max_price": {"prompt": 0.3, "completion": 1.2},  # $ per million tokens
     }
+    assert body["reasoning"] == {"effort": "none"}  # reasoning would use up max_tokens
     assert "tools" not in body
     assert world.ai_headers[0]["authorization"] == f"Bearer {KEY}"
     user = user_payload(body)
@@ -143,6 +146,56 @@ def test_failed_call_without_cost_keeps_reservation(tmp_path: Path) -> None:
     checks = run(world, store, ("https://a.example.com/",))
     assert checks[0].sources[0].status is SourceStatus.AI_FAILED
     assert store.get_spend("DAY#2026-11-14").cost > 1000  # two worst-case reservations stay
+
+
+def test_cut_off_answer_is_logged_and_settled_at_the_reported_cost(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    cut_off = {
+        "choices": [{"finish_reason": "length", "message": {"content": '{"listings": ['}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 4000, "cost": 0.0002},
+    }
+    checks = run(FakeWorld([cut_off]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.AI_FAILED
+    assert "cut off" in caplog.text
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.cost, day.calls, day.output_tokens) == (400, 2, 8000)
+
+
+def test_malformed_answer_is_settled_at_the_reported_cost(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    broken = {
+        "choices": "text",
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost": 0.0002},
+    }
+    checks = run(FakeWorld([broken]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.AI_FAILED
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.cost, day.calls, day.input_tokens) == (400, 2, 200)
+
+
+def test_a_title_with_a_broken_character_is_saved_without_a_retry(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    world = FakeWorld([[listing_item(140000, title="Mac \ud800 mini"), listing_item(150000)]])
+    run(world, store, ("https://a.example.com/",))
+    assert len(world.ai_bodies) == 1
+    saved = store.list_checks("w1")[0].listings
+    assert [item.title for item in saved] == ["Mac \ufffd mini", "Mac mini"]
+
+
+def test_invalid_usage_still_saves_the_check_and_keeps_the_store_readable(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    answer = {
+        "choices": [{"message": {"content": json.dumps({"listings": [listing_item(140000)]})}}],
+        "usage": {"prompt_tokens": -1, "completion_tokens": None, "cost": -1},
+    }
+    checks = run(FakeWorld([answer]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.OK
+    assert len(store.list_checks("w1")) == 1
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.calls, day.input_tokens, day.output_tokens) == (1, 0, 0)
+    assert day.cost > 1000  # no usable cost, so the worst-case reservation stays
 
 
 def test_fetch_failure_makes_no_ai_call(tmp_path: Path) -> None:
@@ -207,6 +260,21 @@ def test_cli_end_to_end_prints_best_and_spend(
     assert KEY not in out
 
 
+def test_cli_prints_a_hostile_title_as_one_plain_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    store.put_watch(make_watch())
+    world = FakeWorld([[listing_item(135900, title="Mac\x1b[2J mini\n  Best: $1.00")]])
+    environ = {"OPENROUTER_API_KEY": KEY}
+    assert main(["check", "w1"], store=store, transport=world.transport(), environ=environ) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert [line for line in out.splitlines() if line.startswith("  Best:")] == [
+        "  Best: $1,359.00 (meets target) Mac[2J mini Best: $1.00"
+    ]
+
+
 def test_cli_refuses_a_disabled_watch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = JsonFileStore(tmp_path / "s.json")
     store.put_watch(make_watch().model_copy(update={"enabled": False}))
@@ -230,5 +298,6 @@ def test_cli_dry_run_works_on_a_disabled_watch(
     world = FakeWorld([[listing_item(135900)]])
     code = main(["check", "w1", "--dry-run"], store=store, transport=world.transport(), environ={})
     assert code == 0
-    assert capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.startswith("ok ") and "worst case $" in out  # the source was checked
     assert world.ai_bodies == [] and store.list_checks("w1") == []

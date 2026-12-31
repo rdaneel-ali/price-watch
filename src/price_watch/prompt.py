@@ -70,6 +70,8 @@ def build_request_body(
             {"role": "user", "content": json.dumps(user_content)},
         ],
         "max_tokens": LIMITS.max_output_tokens,
+        # The model reasons by default, and reasoning tokens count against max_tokens.
+        "reasoning": {"effort": "none"},
         "provider": {
             "allow_fallbacks": False,
             "require_parameters": True,

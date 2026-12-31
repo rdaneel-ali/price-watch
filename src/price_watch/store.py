@@ -16,7 +16,7 @@ DEFAULT_STORE_PATH = Path(".price-watch/store.json")  # gitignored
 class StoredCheck(BaseModel):
     """A check and every listing from it."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     check: Check
     listings: tuple[Listing, ...]
@@ -46,7 +46,7 @@ def resolve_store_path(environ: Mapping[str, str] = os.environ) -> Path:
 
 
 class StoreDocument(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     watches: dict[str, Watch] = Field(default_factory=dict[str, Watch])
     checks: dict[str, list[StoredCheck]] = Field(default_factory=dict[str, list[StoredCheck]])

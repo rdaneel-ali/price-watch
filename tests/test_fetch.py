@@ -139,3 +139,46 @@ def test_cookie_set_on_a_redirect_is_not_sent_to_the_next_hop() -> None:
 
     fetch_url(client_for(httpx.MockTransport(handler)), "https://example.com/old")
     assert cookies_sent == [None, None]
+
+
+@pytest.mark.parametrize("charset", ["bogus", "base64", "undefined"])
+def test_unusable_charset_falls_back_to_utf_8(charset: str) -> None:
+    headers = {"content-type": f"text/html; charset={charset}"}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content="caf\u00e9".encode(), headers=headers)
+    )
+    assert fetch_url(client_for(transport), "https://example.com").body == "caf\u00e9"
+
+
+@pytest.mark.parametrize(
+    "location", ["https://[bad", "https://example.com:99999999/", "https://a\tb/"]
+)
+def test_malformed_redirect_becomes_fetch_error(location: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(404)
+
+    with pytest.raises(FetchError):
+        fetch_url(client_for(httpx.MockTransport(handler)), "https://example.com/start")
+
+
+def test_errors_never_show_a_redirects_login_or_query() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            location = "https://name:pass@example.com/denied?session=abc"
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(403)
+
+    with pytest.raises(FetchError) as caught:
+        fetch_url(client_for(httpx.MockTransport(handler)), "https://example.com/start")
+    assert str(caught.value) == "status 403 from 'https://example.com/denied'"
+
+
+def test_control_characters_in_a_redirect_are_escaped_in_the_error() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(302, headers={"location": "https://example.com/\x1b[2J"})
+    )
+    with pytest.raises(FetchError) as caught:
+        fetch_url(client_for(transport), "https://example.com/start")
+    assert str(caught.value).isprintable()

@@ -42,7 +42,7 @@ def handler(request: httpx.Request) -> httpx.Response:
 
 
 def test_dry_run_reports_each_source_and_total(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> None:
     code = main(
         ["check", "w1", "--dry-run"],
@@ -54,6 +54,8 @@ def test_dry_run_reports_each_source_and_total(
     assert "ok" in out and "fetch_failed" in out and "too_large" in out
     assert "worst case $" in out
     assert "no AI call made" in out
+    assert "https://h1.example.com/: status 500" in caplog.text
+    assert "https://h2.example.com/: no readable text" in caplog.text
 
 
 def test_unknown_watch_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
