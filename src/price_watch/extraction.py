@@ -3,8 +3,10 @@
 import json
 import logging
 from collections.abc import Collection
+from typing import Annotated
+from unicodedata import category
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
 
 from price_watch.models import (
     Condition,
@@ -21,18 +23,27 @@ class ExtractionError(Exception):
     """The answer did not match the shape. Worth one retry."""
 
 
+def mark_broken_characters(text: str) -> str:
+    """JSON can hold half of a character pair, which can't be saved as UTF-8. Show each as the
+    standard replacement mark, so one bad character doesn't lose a listing or crash the save."""
+    return "".join("\ufffd" if category(character) == "Cs" else character for character in text)
+
+
+SavableText = Annotated[str, AfterValidator(mark_broken_characters)]
+
+
 class WatchJudgment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     watch_id: str
     meets_spec: bool
-    spec_reason: str
+    spec_reason: SavableText
 
 
 class ExtractedListing(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    title: str
+    title: SavableText
     price_cents: int
     condition: Condition
     url: PlainHttpsUrl
@@ -59,7 +70,7 @@ def parse_extraction(content: str, watch_ids: Collection[str]) -> list[Extracted
     Any other mismatch with the shape raises ExtractionError."""
     try:
         data: object = json.loads(content)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:  # not JSON, or nested too deeply to read
         raise ExtractionError("answer is not JSON") from error
     if not isinstance(data, dict) or not isinstance(data.get("listings"), list):  # pyright: ignore[reportUnknownMemberType]
         raise ExtractionError("answer has no listings list")

@@ -40,7 +40,8 @@ class ChatResult:
 
 
 class OpenRouterError(Exception):
-    """The call failed. `usage` is set only if OpenRouter reported it."""
+    """The call failed. With no cost in `usage`, or no `usage`, none was reported and the
+    budget reservation stays."""
 
     def __init__(self, message: str, usage: Usage | None = None) -> None:
         super().__init__(message)
@@ -115,8 +116,15 @@ class ChatResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     choices: list[Choice] | None = None
-    usage: Annotated[ReportedUsage | None, WrapValidator(read_or_none)] = None
     error: ReportedError | None = None
+
+
+class UsageResponse(BaseModel):
+    """Usage alone, so a malformed answer doesn't lose the cost reported with it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    usage: Annotated[ReportedUsage | None, WrapValidator(read_or_none)] = None
 
 
 def dollars_to_micro(dollars: float) -> int | None:
@@ -137,27 +145,37 @@ def shorten_message(message: str | None) -> str:
     return make_printable_line(message or "")[:MAX_ERROR_CHARACTERS]
 
 
-def describe_error_status(response: httpx.Response) -> str:
+def describe_error_status(status_code: int, payload: object) -> str:
     """The status, plus OpenRouter's reason when the body has one."""
-    status = f"status {response.status_code}"
+    status = f"status {status_code}"
     try:
-        reported = ErrorResponse.model_validate_json(response.content).error
+        reported = ErrorResponse.model_validate(payload).error
     except ValidationError:
         return status
     reason = shorten_message(reported.message)
     return f"{status}: {reason}" if reason else status
 
 
+def read_usage(payload: object) -> Usage | None:
+    """What OpenRouter reported for the call, or None when the body has no usage."""
+    try:
+        reported = UsageResponse.model_validate(payload).usage
+    except ValidationError:
+        return None
+    if reported is None:
+        return None
+    cost = dollars_to_micro(reported.cost) if reported.cost is not None else None
+    return Usage(reported.prompt_tokens, reported.completion_tokens, cost)
+
+
 def parse_chat_response(payload: object) -> ChatResult:
-    """Raise when the answer reports an error or was cut off. Both can come with status 200
-    and still cost money, so the error carries the usage."""
+    """Raise when the answer is malformed, reports an error or was cut off. All of these can
+    come with status 200 and still cost money, so the error carries the usage."""
+    usage = read_usage(payload) or Usage(0, 0, None)
     try:
         response = ChatResponse.model_validate(payload)
     except ValidationError as error:
-        raise OpenRouterError("unexpected response shape") from error
-    reported = response.usage or ReportedUsage()
-    cost = dollars_to_micro(reported.cost) if reported.cost is not None else None
-    usage = Usage(reported.prompt_tokens, reported.completion_tokens, cost)
+        raise OpenRouterError("unexpected response shape", usage) from error
     choice = response.choices[0] if response.choices else Choice()
     error = response.error or choice.error
     if error is not None:
@@ -179,10 +197,14 @@ def call_chat(client: httpx.Client, api_key: str, body: dict[str, Any]) -> ChatR
         )
     except httpx.HTTPError as error:
         raise OpenRouterError(f"request failed: {type(error).__name__}") from error
-    if response.status_code != 200:
-        raise OpenRouterError(describe_error_status(response))
     try:
         payload: object = response.json()
-    except ValueError as error:
-        raise OpenRouterError("response was not JSON") from error
+    except (ValueError, RecursionError) as error:  # not JSON, or nested too deeply to read
+        if response.status_code == 200:
+            raise OpenRouterError("response was not JSON") from error
+        payload = None
+    if response.status_code != 200:
+        raise OpenRouterError(
+            describe_error_status(response.status_code, payload), read_usage(payload)
+        )
     return parse_chat_response(payload)

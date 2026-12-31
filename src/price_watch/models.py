@@ -26,7 +26,10 @@ MANUAL_SOURCE_NAME = "Manual"
 
 
 def check_https_url(value: str) -> str:
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:  # its message can show a login from the URL
+        raise ValueError("must be a valid https:// URL") from None
     if parts.scheme != "https" or not parts.hostname:
         raise ValueError("must be an absolute https:// URL")
     return value
@@ -34,8 +37,8 @@ def check_https_url(value: str) -> str:
 
 def check_plain_url(value: str) -> str:
     """Refuse a login, which could leak or make a link look like another site's, and control
-    characters."""
-    has_control_character = any(category(character) == "Cc" for character in value)
+    characters. Half of a character pair (Cs) counts as one: it can't be saved."""
+    has_control_character = any(category(character) in {"Cc", "Cs"} for character in value)
     if "@" in urlsplit(value).netloc or has_control_character:
         raise ValueError("must not contain a login or control characters")
     return value

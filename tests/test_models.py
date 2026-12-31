@@ -274,7 +274,16 @@ def test_source_url_keeps_its_query_and_an_at_sign_in_the_path() -> None:
     assert Source(source_id="s1", name="Shop", url=url).url == url
 
 
-def test_a_refused_source_url_is_not_shown_in_the_error() -> None:
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("https://name:secret@shop.example.com/p", "must not contain a login"),
+        # urlsplit's own error would show the login for these two
+        ("https://name:secret\uff03@shop.example.com/p", "must be a valid https:// URL"),
+        ("https://name:secret@[shop.example.com/p", "must be a valid https:// URL"),
+    ],
+)
+def test_a_refused_source_url_is_not_shown_in_the_error(url: str, reason: str) -> None:
     with pytest.raises(ValidationError) as caught:
-        Source(source_id="s1", name="Shop", url="https://name:pass@shop.example.com/p")
-    assert "login" in str(caught.value) and "pass@" not in str(caught.value)
+        Source(source_id="s1", name="Shop", url=url)
+    assert reason in str(caught.value) and "secret" not in str(caught.value)

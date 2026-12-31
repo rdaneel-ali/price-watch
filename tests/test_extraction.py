@@ -52,6 +52,8 @@ def test_empty_listings_is_valid() -> None:
         item(url="/relative"),
         item(url="https://shop.example.com@evil.example/item"),
         item(url="https://shop.example.com/\x1b[2J"),
+        item(url="https://shop.example.com/\ud800"),
+        item(price_cents=None, title="\ud800"),
     ],
 )
 def test_listings_without_price_or_https_url_are_dropped(bad: dict[str, object]) -> None:
@@ -86,6 +88,21 @@ def test_drop_is_logged(caplog: pytest.LogCaptureFixture) -> None:
 def test_bad_shape_raises(content: str) -> None:
     with pytest.raises(ExtractionError):
         parse_extraction(content, ["w1"])
+
+
+def test_broken_characters_are_marked_and_the_listing_is_kept() -> None:
+    judgment = {"watch_id": "w1", "meets_spec": True, "spec_reason": "32GB \udc00"}
+    broken = item(title="Mac \ud800 mini", judgments=[judgment], unused="\ud800")
+    listing = parse_extraction(answer(broken), ["w1"])[0]
+    assert listing.title == "Mac \ufffd mini"
+    assert listing.judgments[0].spec_reason == "32GB \ufffd"
+    assert (listing.price_cents, listing.url) == (135900, "https://example.com/l")
+
+
+def test_a_whole_emoji_is_kept() -> None:
+    assert parse_extraction(answer(item(title="Mac \U0001f5a5")), ["w1"])[0].title.endswith(
+        "\U0001f5a5"
+    )
 
 
 def test_judges_every_watch() -> None:
@@ -182,6 +199,23 @@ def test_failed_finish_reason_is_named_and_keeps_usage(reason: str) -> None:
     assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars == 420
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"choices": "text"},
+        {"choices": [None]},
+        {"choices": [{"message": {"content": ["{}"]}}]},
+        {"choices": [{"message": "text"}]},
+        {"error": "text"},
+    ],
+)
+def test_malformed_answer_keeps_its_reported_usage(broken: dict[str, object]) -> None:
+    with pytest.raises(OpenRouterError, match="unexpected response shape") as caught:
+        parse_chat_response({**broken, "usage": USAGE})
+    assert caught.value.usage is not None
+    assert (caught.value.usage.input_tokens, caught.value.usage.cost_micro_dollars) == (10, 420)
+
+
 def post_and_catch(response: httpx.Response) -> OpenRouterError:
     with (
         make_ai_client(httpx.MockTransport(lambda _: response)) as client,
@@ -196,6 +230,41 @@ def test_error_status_includes_the_reason_on_one_short_line() -> None:
     error = post_and_catch(httpx.Response(404, json={"error": {"code": 404, "message": message}}))
     assert str(error).startswith("status 404: No endpoints found that match x")
     assert len(str(error)) <= len("status 404: ") + MAX_ERROR_CHARACTERS
+
+
+def test_a_200_that_is_not_json_is_named() -> None:
+    assert str(post_and_catch(httpx.Response(200, text="<html>"))) == "response was not JSON"
+
+
+@pytest.fixture
+def too_deep_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every JSON read fail as it does on absurdly nested input. How deep that is depends
+    on the machine's stack, so a big input would not prove anything everywhere."""
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", fail)
+
+
+@pytest.mark.usefixtures("too_deep_json")
+@pytest.mark.parametrize(
+    ("status", "message"), [(200, "response was not JSON"), (502, "status 502")]
+)
+def test_too_deeply_nested_json_fails_only_the_call(status: int, message: str) -> None:
+    assert str(post_and_catch(httpx.Response(status, text="[]"))) == message
+
+
+@pytest.mark.usefixtures("too_deep_json")
+def test_too_deeply_nested_answer_raises() -> None:
+    with pytest.raises(ExtractionError, match="not JSON"):
+        parse_extraction("[]", ["w1"])
+
+
+def test_error_status_keeps_its_reported_usage() -> None:
+    error = post_and_catch(httpx.Response(502, json={"error": PROVIDER_ERROR, "usage": USAGE}))
+    assert str(error) == "status 502: Provider returned error"
+    assert error.usage is not None and error.usage.cost_micro_dollars == 420
 
 
 @pytest.mark.parametrize("body", ["", "<html>", "[]", '{"error": "text"}'])

@@ -163,6 +163,27 @@ def test_cut_off_answer_is_logged_and_settled_at_the_reported_cost(
     assert (day.cost, day.calls, day.output_tokens) == (400, 2, 8000)
 
 
+def test_malformed_answer_is_settled_at_the_reported_cost(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    broken = {
+        "choices": "text",
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost": 0.0002},
+    }
+    checks = run(FakeWorld([broken]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.AI_FAILED
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.cost, day.calls, day.input_tokens) == (400, 2, 200)
+
+
+def test_a_title_with_a_broken_character_is_saved_without_a_retry(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    world = FakeWorld([[listing_item(140000, title="Mac \ud800 mini"), listing_item(150000)]])
+    run(world, store, ("https://a.example.com/",))
+    assert len(world.ai_bodies) == 1
+    saved = store.list_checks("w1")[0].listings
+    assert [item.title for item in saved] == ["Mac \ufffd mini", "Mac mini"]
+
+
 def test_invalid_usage_still_saves_the_check_and_keeps_the_store_readable(tmp_path: Path) -> None:
     store = JsonFileStore(tmp_path / "s.json")
     answer = {
