@@ -1,11 +1,19 @@
 """One chat completion call through httpx. No SDK, no tools."""
 
+import math
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from price_watch.config import LIMITS, MICRO_DOLLARS_PER_DOLLAR, OPENROUTER_URL
 
@@ -34,12 +42,33 @@ class OpenRouterError(Exception):
         self.usage = usage
 
 
+def read_or_zero(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+    try:
+        return handler(value)
+    except ValidationError:
+        return 0
+
+
+def read_or_none(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+    try:
+        return handler(value)
+    except ValidationError:
+        return None
+
+
+TokenCount = Annotated[int, Field(ge=0), WrapValidator(read_or_zero)]
+
+
 class ReportedUsage(BaseModel):
+    """Bad usage numbers must not lose a good answer: an invalid count reads as 0, and an
+    invalid cost as not reported, which keeps the budget reservation."""
+
     model_config = ConfigDict(extra="ignore")
 
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    cost: float | None = None  # credits, which are US dollars
+    prompt_tokens: TokenCount = 0
+    completion_tokens: TokenCount = 0
+    # Credits, which are US dollars.
+    cost: Annotated[float | None, WrapValidator(read_or_none)] = None
 
 
 class ReportedError(BaseModel):
@@ -73,13 +102,14 @@ class ChatResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     choices: list[Choice] | None = None
-    usage: ReportedUsage | None = None
+    usage: Annotated[ReportedUsage | None, WrapValidator(read_or_none)] = None
     error: ReportedError | None = None
 
 
 def dollars_to_micro(dollars: float) -> int | None:
-    """Round up, so a reported cost is never understated. Negative or odd values give None."""
-    if dollars < 0 or dollars != dollars:  # negative or NaN
+    """Round up, so a reported cost is never understated. Negative, infinite or NaN values
+    give None."""
+    if dollars < 0 or not math.isfinite(dollars):
         return None
     micro = Decimal(str(dollars)) * MICRO_DOLLARS_PER_DOLLAR
     return int(micro.to_integral_value(rounding=ROUND_CEILING))

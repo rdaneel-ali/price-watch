@@ -163,6 +163,20 @@ def test_cut_off_answer_is_logged_and_settled_at_the_reported_cost(
     assert (day.cost, day.calls, day.output_tokens) == (400, 2, 8000)
 
 
+def test_invalid_usage_still_saves_the_check_and_keeps_the_store_readable(tmp_path: Path) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    answer = {
+        "choices": [{"message": {"content": json.dumps({"listings": [listing_item(140000)]})}}],
+        "usage": {"prompt_tokens": -1, "completion_tokens": None, "cost": -1},
+    }
+    checks = run(FakeWorld([answer]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.OK
+    assert len(store.list_checks("w1")) == 1
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.calls, day.input_tokens, day.output_tokens) == (1, 0, 0)
+    assert day.cost > 1000  # no usable cost, so the worst-case reservation stays
+
+
 def test_fetch_failure_makes_no_ai_call(tmp_path: Path) -> None:
     store = JsonFileStore(tmp_path / "s.json")
     world = FakeWorld([[]])

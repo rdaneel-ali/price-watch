@@ -31,6 +31,13 @@ def check_https_url(value: str) -> str:
     return value
 
 
+def check_plain_source_url(value: str) -> str:
+    """A source's URL is logged, printed and sent to the AI, so it must not carry a login."""
+    if "@" in urlsplit(value).netloc or not value.isprintable():
+        raise ValueError("must not contain a login or control characters")
+    return value
+
+
 def check_not_manual_name(value: str) -> str:
     if value.strip().casefold() == MANUAL_SOURCE_NAME.casefold():
         raise ValueError(f"'{MANUAL_SOURCE_NAME}' is reserved for the manual price")
@@ -88,7 +95,7 @@ class SourceStatus(StrEnum):
 class Source(Model):
     source_id: str = Field(min_length=1)
     name: Annotated[str, Field(min_length=1), AfterValidator(check_not_manual_name)]
-    url: HttpsUrl
+    url: Annotated[HttpsUrl, AfterValidator(check_plain_source_url)]
     enabled: bool = True
     terms_note: str | None = None
 

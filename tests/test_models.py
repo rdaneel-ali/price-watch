@@ -253,3 +253,22 @@ def test_config_values() -> None:
     assert LIMITS.max_response_bytes == 2 * 1024 * 1024
     assert LIMITS.max_output_tokens == 4_000
     assert LIMITS.freshness_hours == 48
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://name:pass@shop.example.com/p",
+        "https://name@shop.example.com/p",
+        "https://shop.example.com/\x1b[2J",
+        "https://shop.example.com/a\nb",
+    ],
+)
+def test_source_url_refuses_a_login_or_control_characters(url: str) -> None:
+    with pytest.raises(ValidationError, match="login or control characters"):
+        Source(source_id="s1", name="Shop", url=url)
+
+
+def test_source_url_keeps_its_query_and_an_at_sign_in_the_path() -> None:
+    url = "https://shop.example.com/@mini?q=mac@home"
+    assert Source(source_id="s1", name="Shop", url=url).url == url

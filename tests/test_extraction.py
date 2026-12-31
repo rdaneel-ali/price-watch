@@ -193,3 +193,25 @@ def test_error_status_includes_the_reason_on_one_short_line() -> None:
 @pytest.mark.parametrize("body", ["", "<html>", "[]", '{"error": "text"}'])
 def test_error_status_without_a_readable_reason_gives_the_status(body: str) -> None:
     assert str(post_and_catch(httpx.Response(503, text=body))) == "status 503"
+
+
+@pytest.mark.parametrize("count", [-5, None, "many", 1.5])
+def test_invalid_token_counts_read_as_zero_and_keep_the_answer_and_cost(count: object) -> None:
+    usage = {"prompt_tokens": count, "completion_tokens": count, "cost": 0.00042}
+    result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": usage})
+    assert result.content == "{}"
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (0, 0)
+    assert result.usage.cost_micro_dollars == 420
+
+
+@pytest.mark.parametrize("cost", [float("inf"), float("-inf"), float("nan"), -1, "free"])
+def test_invalid_cost_reads_as_not_reported(cost: object) -> None:
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}
+    result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": usage})
+    assert (result.content, result.usage.input_tokens) == ("{}", 10)
+    assert result.usage.cost_micro_dollars is None
+
+
+def test_unreadable_usage_keeps_the_answer() -> None:
+    result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": "none"})
+    assert result.content == "{}" and result.usage.cost_micro_dollars is None
