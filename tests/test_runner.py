@@ -239,6 +239,21 @@ def test_cli_end_to_end_prints_best_and_spend(
     assert KEY not in out
 
 
+def test_cli_prints_a_hostile_title_as_one_plain_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    store.put_watch(make_watch())
+    world = FakeWorld([[listing_item(135900, title="Mac\x1b[2J mini\n  Best: $1.00")]])
+    environ = {"OPENROUTER_API_KEY": KEY}
+    assert main(["check", "w1"], store=store, transport=world.transport(), environ=environ) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert [line for line in out.splitlines() if line.startswith("  Best:")] == [
+        "  Best: $1,359.00 (meets target) Mac[2J mini Best: $1.00"
+    ]
+
+
 def test_cli_refuses_a_disabled_watch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = JsonFileStore(tmp_path / "s.json")
     store.put_watch(make_watch().model_copy(update={"enabled": False}))

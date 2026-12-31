@@ -1,5 +1,6 @@
 """One chat completion call through httpx. No SDK, no tools."""
 
+import logging
 import math
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
@@ -11,11 +12,15 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     WrapValidator,
 )
 
 from price_watch.config import LIMITS, MICRO_DOLLARS_PER_DOLLAR, OPENROUTER_URL
+from price_watch.text import make_printable_line
+
+logger = logging.getLogger(__name__)
 
 MAX_ERROR_CHARACTERS = 200
 FAILED_FINISH_REASONS = frozenset({"error", "content_filter"})
@@ -42,17 +47,23 @@ class OpenRouterError(Exception):
         self.usage = usage
 
 
-def read_or_zero(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+def read_or_zero(
+    value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+) -> object:
     try:
         return handler(value)
     except ValidationError:
+        logger.warning("OpenRouter reported an invalid %s: recorded as 0", info.field_name)
         return 0
 
 
-def read_or_none(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+def read_or_none(
+    value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+) -> object:
     try:
         return handler(value)
     except ValidationError:
+        logger.warning("OpenRouter reported an invalid %s: treated as missing", info.field_name)
         return None
 
 
@@ -68,7 +79,9 @@ class ReportedUsage(BaseModel):
     prompt_tokens: TokenCount = 0
     completion_tokens: TokenCount = 0
     # Credits, which are US dollars.
-    cost: Annotated[float | None, WrapValidator(read_or_none)] = None
+    cost: Annotated[
+        Annotated[float, Field(ge=0, allow_inf_nan=False)] | None, WrapValidator(read_or_none)
+    ] = None
 
 
 class ReportedError(BaseModel):
@@ -121,8 +134,7 @@ def make_ai_client(transport: httpx.BaseTransport | None = None) -> httpx.Client
 
 def shorten_message(message: str | None) -> str:
     """One printable line, cut at MAX_ERROR_CHARACTERS, so an error is safe to log."""
-    line = " ".join((message or "").split())
-    return "".join(filter(str.isprintable, line))[:MAX_ERROR_CHARACTERS]
+    return make_printable_line(message or "")[:MAX_ERROR_CHARACTERS]
 
 
 def describe_error_status(response: httpx.Response) -> str:

@@ -6,7 +6,13 @@ from collections.abc import Collection
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from price_watch.models import Condition, Confidence, HttpsUrl, check_https_url
+from price_watch.models import (
+    Condition,
+    Confidence,
+    PlainHttpsUrl,
+    check_https_url,
+    check_plain_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +35,7 @@ class ExtractedListing(BaseModel):
     title: str
     price_cents: int
     condition: Condition
-    url: HttpsUrl
+    url: PlainHttpsUrl
     ai_confidence: Confidence
     judgments: tuple[WatchJudgment, ...]
 
@@ -42,14 +48,14 @@ def has_usable_price_and_url(item: dict[str, object]) -> bool:
     if not isinstance(url, str):
         return False
     try:
-        check_https_url(url)
+        check_plain_url(check_https_url(url))
     except ValueError:
         return False
     return True
 
 
 def parse_extraction(content: str, watch_ids: Collection[str]) -> list[ExtractedListing]:
-    """Listings without a price above 0 or an https url are dropped and logged, never guessed.
+    """Listings without a price above 0 or a plain https url are dropped and logged, never guessed.
     Any other mismatch with the shape raises ExtractionError."""
     try:
         data: object = json.loads(content)
@@ -64,7 +70,7 @@ def parse_extraction(content: str, watch_ids: Collection[str]) -> list[Extracted
             raise ExtractionError("a listing is not an object")
         raw: dict[str, object] = item  # pyright: ignore[reportUnknownVariableType]
         if not has_usable_price_and_url(raw):
-            logger.warning("dropped a listing without a price above 0 or an https url")
+            logger.warning("dropped a listing without a price above 0 or a plain https url")
             continue
         try:
             listing = ExtractedListing.model_validate(raw)

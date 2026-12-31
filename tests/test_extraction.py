@@ -50,10 +50,18 @@ def test_empty_listings_is_valid() -> None:
         item(url=None),
         item(url="http://example.com/l"),
         item(url="/relative"),
+        item(url="https://shop.example.com@evil.example/item"),
+        item(url="https://shop.example.com/\x1b[2J"),
     ],
 )
 def test_listings_without_price_or_https_url_are_dropped(bad: dict[str, object]) -> None:
     assert parse_extraction(answer(bad, item()), ["w1"]) == parse_extraction(answer(item()), ["w1"])
+
+
+@pytest.mark.parametrize("character", ["\u00a0", "\u00ad", "\u200b", "\u00e9"])
+def test_a_link_with_a_harmless_odd_character_is_kept(character: str) -> None:
+    url = f"https://example.com/mac{character}mini"
+    assert [listing.url for listing in parse_extraction(answer(item(url=url)), ["w1"])] == [url]
 
 
 def test_drop_is_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -196,22 +204,33 @@ def test_error_status_without_a_readable_reason_gives_the_status(body: str) -> N
 
 
 @pytest.mark.parametrize("count", [-5, None, "many", 1.5])
-def test_invalid_token_counts_read_as_zero_and_keep_the_answer_and_cost(count: object) -> None:
+def test_invalid_token_counts_read_as_zero_and_keep_the_answer_and_cost(
+    count: object, caplog: pytest.LogCaptureFixture
+) -> None:
     usage = {"prompt_tokens": count, "completion_tokens": count, "cost": 0.00042}
     result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": usage})
     assert result.content == "{}"
     assert (result.usage.input_tokens, result.usage.output_tokens) == (0, 0)
     assert result.usage.cost_micro_dollars == 420
+    assert "invalid prompt_tokens" in caplog.text and "invalid completion_tokens" in caplog.text
 
 
 @pytest.mark.parametrize("cost", [float("inf"), float("-inf"), float("nan"), -1, "free"])
-def test_invalid_cost_reads_as_not_reported(cost: object) -> None:
+def test_invalid_cost_reads_as_not_reported(cost: object, caplog: pytest.LogCaptureFixture) -> None:
     usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}
     result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": usage})
     assert (result.content, result.usage.input_tokens) == ("{}", 10)
     assert result.usage.cost_micro_dollars is None
+    assert "invalid cost" in caplog.text
 
 
-def test_unreadable_usage_keeps_the_answer() -> None:
+def test_unreadable_usage_keeps_the_answer(caplog: pytest.LogCaptureFixture) -> None:
     result = parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": "none"})
     assert result.content == "{}" and result.usage.cost_micro_dollars is None
+    assert "invalid usage" in caplog.text
+
+
+def test_valid_or_missing_usage_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    for usage in (USAGE, {"prompt_tokens": 1, "completion_tokens": 0, "cost": 0}, {}, None):
+        parse_chat_response({"choices": [{"message": {"content": "{}"}}], "usage": usage})
+    assert caplog.text == ""

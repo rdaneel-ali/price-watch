@@ -20,6 +20,7 @@ from price_watch.models import Check
 from price_watch.openrouter import make_ai_client
 from price_watch.runner import run_check
 from price_watch.store import JsonFileStore, Store, resolve_store_path
+from price_watch.text import make_printable_line
 
 ENV_FILE = Path(".env")
 
@@ -49,7 +50,8 @@ def format_check(check: Check) -> str:
     else:
         flag = " [SUSPICIOUS: " + (best.suspicious_reason or "") + "]" if best.suspicious else ""
         target = "meets target" if best.meets_target else "above target"
-        lines.append(f"  Best: {format_cents(best.price)} ({target}) {best.title}{flag}")
+        title = make_printable_line(best.title)  # it comes from a web page
+        lines.append(f"  Best: {format_cents(best.price)} ({target}) {title}{flag}")
     return "\n".join(lines)
 
 

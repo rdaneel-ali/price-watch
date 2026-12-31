@@ -7,6 +7,7 @@ a trailing Z.
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Self
+from unicodedata import category
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -31,9 +32,11 @@ def check_https_url(value: str) -> str:
     return value
 
 
-def check_plain_source_url(value: str) -> str:
-    """A source's URL is logged, printed and sent to the AI, so it must not carry a login."""
-    if "@" in urlsplit(value).netloc or not value.isprintable():
+def check_plain_url(value: str) -> str:
+    """Refuse a login, which could leak or make a link look like another site's, and control
+    characters."""
+    has_control_character = any(category(character) == "Cc" for character in value)
+    if "@" in urlsplit(value).netloc or has_control_character:
         raise ValueError("must not contain a login or control characters")
     return value
 
@@ -50,6 +53,7 @@ def check_real_timestamp(value: str) -> str:
 
 
 HttpsUrl = Annotated[str, AfterValidator(check_https_url)]
+PlainHttpsUrl = Annotated[HttpsUrl, AfterValidator(check_plain_url)]
 Cents = Annotated[int, Field(gt=0, strict=True)]
 MicroDollars = Annotated[int, Field(ge=0, strict=True)]
 Count = Annotated[int, Field(ge=0, strict=True)]
@@ -61,7 +65,8 @@ UtcTimestamp = Annotated[
 
 
 class Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    # Errors name the field but never echo the value, which could be a URL with a login.
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
 
 class Condition(StrEnum):
@@ -95,7 +100,7 @@ class SourceStatus(StrEnum):
 class Source(Model):
     source_id: str = Field(min_length=1)
     name: Annotated[str, Field(min_length=1), AfterValidator(check_not_manual_name)]
-    url: Annotated[HttpsUrl, AfterValidator(check_plain_source_url)]
+    url: PlainHttpsUrl
     enabled: bool = True
     terms_note: str | None = None
 

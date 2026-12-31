@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from price_watch.models import Check, Spend, Watch
 from price_watch.store import DEFAULT_STORE_PATH, STORE_PATH_ENV, JsonFileStore, resolve_store_path
@@ -74,3 +75,13 @@ def test_spend_key_must_match_period(tmp_path: Path) -> None:
     store.path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="doesn't match spend period"):
         store.get_spend("DAY#2026-11-15")
+
+
+def test_a_refused_source_url_in_the_store_file_is_not_shown_in_the_error(tmp_path: Path) -> None:
+    watch = make_watch("w1").model_dump(mode="json")
+    watch["sources"] = [{"source_id": "s1", "name": "Shop", "url": "https://name:pass@example.com"}]
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"watches": {"w1": watch}}))
+    with pytest.raises(ValidationError) as caught:
+        JsonFileStore(path).list_watches()
+    assert "login" in str(caught.value) and "pass@" not in str(caught.value)

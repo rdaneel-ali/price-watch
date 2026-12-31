@@ -272,3 +272,9 @@ def test_source_url_refuses_a_login_or_control_characters(url: str) -> None:
 def test_source_url_keeps_its_query_and_an_at_sign_in_the_path() -> None:
     url = "https://shop.example.com/@mini?q=mac@home"
     assert Source(source_id="s1", name="Shop", url=url).url == url
+
+
+def test_a_refused_source_url_is_not_shown_in_the_error() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Source(source_id="s1", name="Shop", url="https://name:pass@shop.example.com/p")
+    assert "login" in str(caught.value) and "pass@" not in str(caught.value)
