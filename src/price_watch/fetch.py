@@ -1,7 +1,7 @@
 """Fetch one source URL: https only, timeout, size limit enforced while streaming."""
 
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -36,10 +36,29 @@ def make_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
     )
 
 
+def redact_url(url: str) -> str:
+    """The URL without its login, query and fragment, for logs. The path is kept: it shows
+    where a redirect went."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "a malformed URL"
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def decode_body(raw: bytes, encoding: str) -> str:
+    """Decode with the site's declared encoding, or UTF-8 when Python can't use it."""
+    try:
+        return raw.decode(encoding, "replace")
+    except LookupError, ValueError:
+        return raw.decode("utf-8", "replace")
+
+
 def require_https(url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
-        raise FetchError(f"only absolute https URLs are fetched: {url!r}")
+        raise FetchError(f"only absolute https URLs are fetched: {redact_url(url)!r}")
 
 
 def read_limited_body(response: httpx.Response, max_bytes: int) -> bytes:
@@ -59,18 +78,20 @@ def fetch_url(
     """Fetch a page. Redirects are followed by hand so every hop stays on https."""
     current = url
     for _ in range(MAX_REDIRECTS + 1):
-        require_https(current)
         client.cookies.clear()  # no cookies, ever: none from earlier hops or calls are sent
         try:
+            require_https(current)
             with client.stream("GET", current) as response:
                 if response.status_code in REDIRECT_STATUSES:
                     location = response.headers.get("location")
                     if not location:
-                        raise FetchError(f"redirect without a location from {current!r}")
+                        raise FetchError(
+                            f"redirect without a location from {redact_url(current)!r}"
+                        )
                     current = urljoin(current, location)
                     continue
                 if response.status_code != 200:
-                    raise FetchError(f"status {response.status_code} from {current!r}")
+                    raise FetchError(f"status {response.status_code} from {redact_url(current)!r}")
                 declared = response.headers.get("content-length")
                 if declared is not None and declared.isdigit() and int(declared) > max_bytes:
                     raise PageTooLargeError(f"response is over {max_bytes} bytes")
@@ -78,8 +99,10 @@ def fetch_url(
                 content_type = response.headers.get("content-type", "")
                 encoding = response.charset_encoding or "utf-8"
         except httpx.HTTPError as error:
-            raise FetchError(f"request failed for {current!r}: {type(error).__name__}") from error
-        return FetchedPage(
-            url=current, content_type=content_type, body=raw.decode(encoding, "replace")
-        )
-    raise FetchError(f"too many redirects from {url!r}")
+            raise FetchError(
+                f"request failed for {redact_url(current)!r}: {type(error).__name__}"
+            ) from error
+        except (httpx.InvalidURL, ValueError) as error:
+            raise FetchError(f"malformed URL or redirect at {redact_url(current)!r}") from error
+        return FetchedPage(url=current, content_type=content_type, body=decode_body(raw, encoding))
+    raise FetchError(f"too many redirects from {redact_url(url)!r}")

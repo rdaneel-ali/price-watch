@@ -1,9 +1,17 @@
 import json
 
+import httpx
 import pytest
 
 from price_watch.extraction import ExtractionError, parse_extraction
-from price_watch.openrouter import OpenRouterError, dollars_to_micro, parse_chat_response
+from price_watch.openrouter import (
+    MAX_ERROR_CHARACTERS,
+    OpenRouterError,
+    call_chat,
+    dollars_to_micro,
+    make_ai_client,
+    parse_chat_response,
+)
 
 
 def item(**overrides: object) -> dict[str, object]:
@@ -110,3 +118,78 @@ def test_parse_chat_response_without_cost_or_choices() -> None:
     assert result.content == "" and result.usage.cost_micro_dollars is None
     with pytest.raises(OpenRouterError):
         parse_chat_response("nope")
+
+
+USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.00042}
+PROVIDER_ERROR = {"code": 502, "message": "Provider returned error"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"error": PROVIDER_ERROR, "usage": USAGE},
+        {"choices": [{"error": PROVIDER_ERROR, "message": {"content": "{}"}}], "usage": USAGE},
+        {"choices": [{"error": PROVIDER_ERROR}], "usage": USAGE},
+        {"choices": [{"error": PROVIDER_ERROR, "message": None}], "usage": USAGE},
+    ],
+)
+def test_error_in_a_200_answer_is_named_and_keeps_usage(payload: dict[str, object]) -> None:
+    with pytest.raises(OpenRouterError, match="502: Provider returned error") as caught:
+        parse_chat_response(payload)
+    assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars == 420
+
+
+def test_error_with_null_choices_and_usage_is_still_named() -> None:
+    with pytest.raises(OpenRouterError, match="Provider returned error") as caught:
+        parse_chat_response({"error": PROVIDER_ERROR, "choices": None, "usage": None})
+    assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars is None
+
+
+@pytest.mark.parametrize("content", ['{"listings": [', "", None])
+def test_answer_cut_off_at_the_token_cap_is_named_and_keeps_usage(content: str | None) -> None:
+    choice = {"finish_reason": "length", "message": {"content": content}}
+    with pytest.raises(OpenRouterError, match="cut off") as caught:
+        parse_chat_response({"choices": [choice], "usage": USAGE})
+    assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars == 420
+
+
+def test_error_with_a_null_message_keeps_its_code_and_usage() -> None:
+    with pytest.raises(OpenRouterError, match="error 502") as caught:
+        parse_chat_response({"error": {"code": 502, "message": None}, "usage": USAGE})
+    assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars == 420
+
+
+def test_error_code_and_message_are_made_safe_to_log() -> None:
+    with pytest.raises(OpenRouterError) as caught:
+        parse_chat_response({"error": {"code": "x\n\x1b[2J" + "y" * 1000, "message": "m"}})
+    assert str(caught.value).isprintable()
+    assert len(str(caught.value)) <= MAX_ERROR_CHARACTERS
+
+
+@pytest.mark.parametrize("reason", ["error", "content_filter"])
+def test_failed_finish_reason_is_named_and_keeps_usage(reason: str) -> None:
+    choice = {"finish_reason": reason, "message": {"content": "{"}}
+    with pytest.raises(OpenRouterError, match=reason) as caught:
+        parse_chat_response({"choices": [choice], "usage": USAGE})
+    assert caught.value.usage is not None and caught.value.usage.cost_micro_dollars == 420
+
+
+def post_and_catch(response: httpx.Response) -> OpenRouterError:
+    with (
+        make_ai_client(httpx.MockTransport(lambda _: response)) as client,
+        pytest.raises(OpenRouterError) as caught,
+    ):
+        call_chat(client, "test-key-not-real", {})
+    return caught.value
+
+
+def test_error_status_includes_the_reason_on_one_short_line() -> None:
+    message = "No endpoints\x1b found\nthat match " + "x" * 1000
+    error = post_and_catch(httpx.Response(404, json={"error": {"code": 404, "message": message}}))
+    assert str(error).startswith("status 404: No endpoints found that match x")
+    assert len(str(error)) <= len("status 404: ") + MAX_ERROR_CHARACTERS
+
+
+@pytest.mark.parametrize("body", ["", "<html>", "[]", '{"error": "text"}'])
+def test_error_status_without_a_readable_reason_gives_the_status(body: str) -> None:
+    assert str(post_and_catch(httpx.Response(503, text=body))) == "status 503"

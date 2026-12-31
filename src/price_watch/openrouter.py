@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from price_watch.config import LIMITS, MICRO_DOLLARS_PER_DOLLAR, OPENROUTER_URL
 
+MAX_ERROR_CHARACTERS = 200
+FAILED_FINISH_REASONS = frozenset({"error", "content_filter"})
+
 
 @dataclass(frozen=True, slots=True)
 class Usage:
@@ -39,6 +42,19 @@ class ReportedUsage(BaseModel):
     cost: float | None = None  # credits, which are US dollars
 
 
+class ReportedError(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    code: int | str | None = None
+    message: str | None = None
+
+
+class ErrorResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    error: ReportedError
+
+
 class Message(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -48,14 +64,17 @@ class Message(BaseModel):
 class Choice(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    message: Message
+    message: Message | None = None
+    finish_reason: str | None = None
+    error: ReportedError | None = None
 
 
 class ChatResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    choices: list[Choice] = []
-    usage: ReportedUsage = ReportedUsage()
+    choices: list[Choice] | None = None
+    usage: ReportedUsage | None = None
+    error: ReportedError | None = None
 
 
 def dollars_to_micro(dollars: float) -> int | None:
@@ -70,15 +89,44 @@ def make_ai_client(transport: httpx.BaseTransport | None = None) -> httpx.Client
     return httpx.Client(timeout=LIMITS.ai_timeout_seconds, transport=transport)
 
 
+def shorten_message(message: str | None) -> str:
+    """One printable line, cut at MAX_ERROR_CHARACTERS, so an error is safe to log."""
+    line = " ".join((message or "").split())
+    return "".join(filter(str.isprintable, line))[:MAX_ERROR_CHARACTERS]
+
+
+def describe_error_status(response: httpx.Response) -> str:
+    """The status, plus OpenRouter's reason when the body has one."""
+    status = f"status {response.status_code}"
+    try:
+        reported = ErrorResponse.model_validate_json(response.content).error
+    except ValidationError:
+        return status
+    reason = shorten_message(reported.message)
+    return f"{status}: {reason}" if reason else status
+
+
 def parse_chat_response(payload: object) -> ChatResult:
+    """Raise when the answer reports an error or was cut off. Both can come with status 200
+    and still cost money, so the error carries the usage."""
     try:
         response = ChatResponse.model_validate(payload)
     except ValidationError as error:
         raise OpenRouterError("unexpected response shape") from error
-    reported = response.usage
+    reported = response.usage or ReportedUsage()
     cost = dollars_to_micro(reported.cost) if reported.cost is not None else None
     usage = Usage(reported.prompt_tokens, reported.completion_tokens, cost)
-    content = response.choices[0].message.content if response.choices else None
+    choice = response.choices[0] if response.choices else Choice()
+    error = response.error or choice.error
+    if error is not None:
+        raise OpenRouterError(shorten_message(f"error {error.code}: {error.message or ''}"), usage)
+    if choice.finish_reason in FAILED_FINISH_REASONS:
+        raise OpenRouterError(f"generation stopped: {choice.finish_reason}", usage)
+    if choice.finish_reason == "length":
+        raise OpenRouterError(
+            f"answer cut off at the {LIMITS.max_output_tokens} output token cap", usage
+        )
+    content = choice.message.content if choice.message else None
     return ChatResult(content or "", usage)
 
 
@@ -90,7 +138,7 @@ def call_chat(client: httpx.Client, api_key: str, body: dict[str, Any]) -> ChatR
     except httpx.HTTPError as error:
         raise OpenRouterError(f"request failed: {type(error).__name__}") from error
     if response.status_code != 200:
-        raise OpenRouterError(f"status {response.status_code}")
+        raise OpenRouterError(describe_error_status(response))
     try:
         payload: object = response.json()
     except ValueError as error:

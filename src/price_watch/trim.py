@@ -29,6 +29,14 @@ def is_html(page: FetchedPage) -> bool:
     )
 
 
+def resolve_link(base_url: str, href: str) -> str | None:
+    """The absolute URL, or None when the page's link is malformed."""
+    try:
+        return urljoin(base_url, href)
+    except ValueError:
+        return None
+
+
 def html_to_text(html: str, base_url: str) -> str:
     """Visible text with links kept as `text (url)`; scripts, styles and navigation dropped."""
     soup = BeautifulSoup(html, "html.parser")
@@ -37,7 +45,9 @@ def html_to_text(html: str, base_url: str) -> str:
     for link in soup.find_all("a", href=True):
         href = link.get("href")
         if isinstance(href, str) and not href.startswith(("#", "javascript:", "mailto:")):
-            link.append(f" ({urljoin(base_url, href)})")
+            url = resolve_link(base_url, href)
+            if url is not None:
+                link.append(f" ({url})")
     text = soup.get_text("\n", strip=True)
     return BLANK_LINES.sub("\n", text)
 

@@ -55,6 +55,8 @@ class FakeWorld:
             answer = self.answers[min(len(self.ai_bodies), len(self.answers)) - 1]
             if isinstance(answer, int):
                 return httpx.Response(answer)
+            if isinstance(answer, dict):  # a whole response body
+                return httpx.Response(200, json=answer)
             usage: dict[str, object] = {"prompt_tokens": 100, "completion_tokens": 50}
             if self.cost is not None:
                 usage["cost"] = self.cost
@@ -103,6 +105,7 @@ def test_request_is_pinned_no_fallback_capped_and_page_is_data(tmp_path: Path) -
         "require_parameters": True,
         "max_price": {"prompt": 0.3, "completion": 1.2},  # $ per million tokens
     }
+    assert body["reasoning"] == {"effort": "none"}  # reasoning would use up max_tokens
     assert "tools" not in body
     assert world.ai_headers[0]["authorization"] == f"Bearer {KEY}"
     user = user_payload(body)
@@ -143,6 +146,21 @@ def test_failed_call_without_cost_keeps_reservation(tmp_path: Path) -> None:
     checks = run(world, store, ("https://a.example.com/",))
     assert checks[0].sources[0].status is SourceStatus.AI_FAILED
     assert store.get_spend("DAY#2026-11-14").cost > 1000  # two worst-case reservations stay
+
+
+def test_cut_off_answer_is_logged_and_settled_at_the_reported_cost(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = JsonFileStore(tmp_path / "s.json")
+    cut_off = {
+        "choices": [{"finish_reason": "length", "message": {"content": '{"listings": ['}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 4000, "cost": 0.0002},
+    }
+    checks = run(FakeWorld([cut_off]), store, ("https://a.example.com/",))
+    assert checks[0].sources[0].status is SourceStatus.AI_FAILED
+    assert "cut off" in caplog.text
+    day = store.get_spend("DAY#2026-11-14")
+    assert (day.cost, day.calls, day.output_tokens) == (400, 2, 8000)
 
 
 def test_fetch_failure_makes_no_ai_call(tmp_path: Path) -> None:
@@ -230,5 +248,6 @@ def test_cli_dry_run_works_on_a_disabled_watch(
     world = FakeWorld([[listing_item(135900)]])
     code = main(["check", "w1", "--dry-run"], store=store, transport=world.transport(), environ={})
     assert code == 0
-    assert capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "https://a.example.com/" in out and "worst case $" in out
     assert world.ai_bodies == [] and store.list_checks("w1") == []

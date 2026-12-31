@@ -57,3 +57,11 @@ def test_xhtml_is_trimmed_like_html() -> None:
 def test_json_type_mentioning_html_passes_through() -> None:
     body = '{"html": "<b>x</b>"}'
     assert trim_page(page(body, "application/vnd.example.html-fragment+json")) == body
+
+
+def test_malformed_link_keeps_its_text_and_the_rest_of_the_page() -> None:
+    html = '<a href="https://[bad">Broken</a><a href="/ok">Mac mini</a>'
+    page = FetchedPage(url="https://example.com/", content_type="text/html", body=html)
+    text = trim_page(page)
+    assert text is not None
+    assert "Broken" in text and "[bad" not in text and "https://example.com/ok" in text

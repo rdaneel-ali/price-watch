@@ -1,5 +1,6 @@
 """`pw check --dry-run`: fetch and trim, then estimate the worst-case cost. No AI call."""
 
+import logging
 from dataclasses import dataclass
 
 import httpx
@@ -11,6 +12,8 @@ from price_watch.models import SourceStatus, Watch
 from price_watch.prompt import build_request_body, count_request_characters
 from price_watch.trim import trim_page
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class DryRunEntry:
@@ -21,21 +24,30 @@ class DryRunEntry:
 
 
 def fetch_group_text(client: httpx.Client, group: UrlGroup) -> tuple[SourceStatus, str]:
-    """Fetch and trim one URL. The text is empty unless the status is OK."""
+    """Fetch and trim one URL. The text is empty unless the status is OK. The status alone
+    doesn't say what went wrong, so the reason is logged."""
     try:
         page = fetch_url(client, group.url)
-    except PageTooLargeError:
+    except PageTooLargeError as error:
+        logger.warning("fetch failed for %s: %s", group.url, error)
         return SourceStatus.TOO_LARGE, ""
-    except FetchError:
+    except FetchError as error:
+        logger.warning("fetch failed for %s: %s", group.url, error)
         return SourceStatus.FETCH_FAILED, ""
     text = trim_page(page)
     if text is None:
+        logger.warning(
+            "nothing to send for %s: no readable text (content type %r)",
+            group.url,
+            page.content_type,
+        )
         return SourceStatus.TOO_LARGE, ""
     return SourceStatus.OK, text
 
 
 def run_dry_run(watch: Watch, client: httpx.Client) -> list[DryRunEntry]:
-    grouping = group_source_urls([watch])
+    # Grouping skips disabled watches, but a dry run is allowed on one.
+    grouping = group_source_urls([watch.model_copy(update={"enabled": True})])
     entries: list[DryRunEntry] = []
     for group in grouping.selected:
         status, text = fetch_group_text(client, group)
