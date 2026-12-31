@@ -249,5 +249,5 @@ def test_cli_dry_run_works_on_a_disabled_watch(
     code = main(["check", "w1", "--dry-run"], store=store, transport=world.transport(), environ={})
     assert code == 0
     out = capsys.readouterr().out
-    assert "https://a.example.com/" in out and "worst case $" in out
+    assert out.startswith("ok ") and "worst case $" in out  # the source was checked
     assert world.ai_bodies == [] and store.list_checks("w1") == []
